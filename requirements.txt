@@ -1,0 +1,8 @@
+streamlit
+torch
+ultralytics
+opencv-python-headless
+numpy
+pandas
+imageio
+imageio-ffmpeg
