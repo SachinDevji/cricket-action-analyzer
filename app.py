@@ -181,8 +181,8 @@ def process_video(input_path, model_path):
             break
         
         frames.append(frame)
-        # Change your track line to:
-        results = yolo_model.track(frame, persist=True, tracker="bytetrack.yaml", verbose=False)
+        
+        results = yolo_model.track(frame, persist=True, tracker="bytetrack.yaml")
         joints = np.zeros((17, 2), dtype=np.float32)
         
         if len(results[0].keypoints) > 0 and results[0].keypoints.xy is not None:
