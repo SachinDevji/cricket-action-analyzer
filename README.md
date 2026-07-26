@@ -3,7 +3,7 @@
 
 An AI-powered computer vision and deep learning web application that analyzes cricket bowling biomechanics, measures arm/body joint kinematics in real-time, and predicts bowling action legality (detecting illegal flex/bowling "chucking").
 
-[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://cricket-action-analyzer-krkjxxgtuwsvfbiows67ni.streamlit.app/)
+
 ![Python](https://img.shields.io/badge/Python-3.11-blue.svg)
 ![YOLOv8](https://img.shields.io/badge/YOLOv8-Pose_Estimation-orange.svg)
 ![PyTorch](https://img.shields.io/badge/PyTorch-LSTM-red.svg)
@@ -19,13 +19,6 @@ An AI-powered computer vision and deep learning web application that analyzes cr
   * **Spine Tilt Angle** — Analyzes lateral trunk flexion during delivery stride.
 * 🧠 **Legality Classification:** Employs a custom-trained **PyTorch LSTM neural network** to classify delivery actions as **Legal** or **Illegal**.
 * 🎥 **Annotated Video Rendering:** Generates downloadable frame-by-frame annotated video clips overlaid with skeleton visuals and live metric dashboards.
-
----
-
-## 🔗 Live Application
-
-You can try the live interactive dashboard directly in your browser:  
-👉 **[Launch Cricket Action Analyzer App](https://cricket-action-analyzer-krkjxxgtuwsvfbiows67ni.streamlit.app/)**
 
 ---
 
