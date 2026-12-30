@@ -1,6 +1,15 @@
 import os
 import tempfile
 import subprocess
+from pathlib import Path
+
+# Ultralytics otherwise writes settings under the user's AppData directory,
+# which may be read-only in managed environments. Set this before importing YOLO.
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+YOLO_CONFIG_DIR = os.path.join(APP_DIR, ".ultralytics")
+os.environ.setdefault("YOLO_CONFIG_DIR", YOLO_CONFIG_DIR)
+os.makedirs(os.environ["YOLO_CONFIG_DIR"], exist_ok=True)
+
 import cv2
 import numpy as np
 import pandas as pd
@@ -8,6 +17,7 @@ import torch
 import torch.nn as nn
 import streamlit as st
 from ultralytics import YOLO
+from inference import AnalysisError, analyze_video as analyze_selected_video
 
 # ==========================================
 # 1. Page Configuration (MUST BE FIRST CALL)
@@ -315,12 +325,62 @@ def process_video(input_path, model_path):
 # ==========================================
 MODEL_PATH = "bowling_lstm_model.pth"
 
+def detect_bowler_candidates(input_path, time_seconds):
+    _, pose_model = load_models(MODEL_PATH)
+    cap = cv2.VideoCapture(input_path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30
+    cap.set(cv2.CAP_PROP_POS_MSEC, max(0, time_seconds) * 1000)
+    ok, frame = cap.read()
+    cap.release()
+    if not ok:
+        return None, []
+    result = pose_model.predict(frame, conf=0.08, imgsz=int(os.getenv("POSE_IMAGE_SIZE", "1280")), verbose=False)[0]
+    candidates = []
+    if result.keypoints is not None and result.keypoints.xy is not None:
+        points = result.keypoints.xy.cpu().numpy()
+        boxes = result.boxes.xyxy.cpu().numpy() if result.boxes is not None else []
+        for index, person_points in enumerate(points):
+            if index < len(boxes):
+                x1, y1, x2, y2 = boxes[index]
+            else:
+                valid = person_points[person_points[:, 0] > 0]
+                if not len(valid):
+                    continue
+                x1, y1 = valid.min(axis=0)
+                x2, y2 = valid.max(axis=0)
+            candidates.append({"center": [float((x1 + x2) / 2 / frame.shape[1]), float((y1 + y2) / 2 / frame.shape[0])],
+                               "box": [int(x1), int(y1), int(x2), int(y2)]})
+            cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), (50, 220, 120), 2)
+            cv2.putText(frame, f"PLAYER {len(candidates)}", (int(x1), max(25, int(y1) - 8)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (50, 220, 120), 2, cv2.LINE_AA)
+    return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), candidates
+
+
+def process_video_selected(input_path, bowler_anchor):
+    progress_bar = st.progress(0, text="Tracking the selected bowler and measuring motion...")
+    try:
+        def update_progress(value, stage):
+            progress_bar.progress(min(1.0, max(0.0, value)), text=stage)
+        output_path, metrics = analyze_selected_video(Path(input_path), Path(tempfile.mkdtemp(prefix="bowling-analysis-")), update_progress, bowler_anchor)
+        return str(output_path), metrics
+    except AnalysisError as exc:
+        st.error(str(exc))
+        return None, None
+    finally:
+        progress_bar.empty()
+
 uploaded_file = st.file_uploader("Upload Bowling Delivery Clip (.mp4, .mov, .avi)", type=["mp4", "mov", "avi"])
 
 if uploaded_file is not None:
-    temp_input_path = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4").name
-    with open(temp_input_path, "wb") as f:
-        f.write(uploaded_file.read())
+    upload_key = f"{uploaded_file.name}:{uploaded_file.size}"
+    if st.session_state.get("bowling_upload_key") != upload_key:
+        temp_input_path = tempfile.NamedTemporaryFile(delete=False, suffix=Path(uploaded_file.name).suffix or ".mp4").name
+        with open(temp_input_path, "wb") as f:
+            f.write(uploaded_file.getvalue())
+        st.session_state["bowling_upload_key"] = upload_key
+        st.session_state["bowling_upload_path"] = temp_input_path
+        st.session_state.pop("bowling_candidates", None)
+    temp_input_path = st.session_state["bowling_upload_path"]
 
     col_orig, col_proc = st.columns(2)
 
@@ -328,9 +388,40 @@ if uploaded_file is not None:
         st.subheader("📹 Input Delivery Video")
         st.video(temp_input_path)
 
-    if st.button("🚀 Analyze Action & Generate Biomechanics Report", type="primary"):
+    video_cap = cv2.VideoCapture(temp_input_path)
+    clip_duration = (video_cap.get(cv2.CAP_PROP_FRAME_COUNT) / (video_cap.get(cv2.CAP_PROP_FPS) or 30)) if video_cap.isOpened() else 1
+    video_cap.release()
+    selection_time = st.slider("Choose a clear frame with the bowler visible", min_value=0.0,
+                               max_value=max(0.1, float(clip_duration)), value=0.0, step=0.1,
+                               help="Pause near the run-up or delivery, then detect and select the bowler.")
+    if st.button("🔎 Find players in this frame"):
+        preview, candidates = detect_bowler_candidates(temp_input_path, selection_time)
+        st.session_state["bowling_candidates"] = {"time": selection_time, "preview": preview, "items": candidates}
+
+    candidate_state = st.session_state.get("bowling_candidates")
+    bowler_anchor = None
+    if candidate_state and abs(candidate_state["time"] - selection_time) < 0.05:
+        if candidate_state["preview"] is not None:
+            st.image(candidate_state["preview"], caption="Choose the player who is bowling. Green boxes are detected people.", use_container_width=True)
+        if candidate_state["items"]:
+            st.caption(f"Detected {len(candidate_state['items'])} player candidate(s) in this frame.")
+            if len(candidate_state["items"]) == 1:
+                st.warning("Only one player was detected here. Try a different frame where the players are larger and clearly visible.")
+            labels = [f"Player {index + 1} · x={item['center'][0]:.0%}, y={item['center'][1]:.0%}"
+                      for index, item in enumerate(candidate_state["items"])]
+            selected_person = st.selectbox("Which detected player is the bowler?", range(len(labels)), format_func=lambda index: labels[index])
+            bowler_anchor = {"x": candidate_state["items"][selected_person]["center"][0],
+                             "y": candidate_state["items"][selected_person]["center"][1],
+                             "time_seconds": selection_time}
+            st.caption("Only this selected player track will be used for the skeleton, motion measurements, and classifier.")
+        else:
+            st.warning("No people were detected in that frame. Move the slider to a clearer frame and try again.")
+    else:
+        st.info("Choose a frame, select **Find players in this frame**, then pick the bowler before analyzing.")
+
+    if st.button("🚀 Analyze Action & Generate Biomechanics Report", type="primary", disabled=bowler_anchor is None):
         with st.spinner("Analyzing joint trajectories and evaluating action legalities..."):
-            annotated_video_path, metrics = process_video(temp_input_path, MODEL_PATH)
+            annotated_video_path, metrics = process_video_selected(temp_input_path, bowler_anchor)
 
         if annotated_video_path and metrics:
             with col_proc:
@@ -409,5 +500,4 @@ if uploaded_file is not None:
                 })
                 st.dataframe(df_metrics, use_container_width=True)
 
-            if os.path.exists(temp_input_path):
-                os.remove(temp_input_path)
+            st.caption(f"Bowler tracking coverage: {metrics['bowler_tracking_coverage']:.0%}. Frames where the selected track was not visible are left without a skeleton.")
